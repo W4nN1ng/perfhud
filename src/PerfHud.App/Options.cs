@@ -23,7 +23,8 @@ sealed class Options : Window
     readonly DispatcherTimer memoryTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     TextBlock? memoryReading;
     Button? memoryRefresh;
-    bool accepted;
+    bool accepted,closed;
+    DispatcherOperation? refreshTabs;
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     static readonly string[] Names = ["网络", "处理器", "显卡", "内存", "磁盘", "延迟", "时钟"];
     static readonly string[] Ids = ["net", "cpu", "gpu", "ram", "disk", "ping", "clock"];
@@ -48,9 +49,12 @@ sealed class Options : Window
         {
             if(e.Source==tabs) UpdateMemoryPreview();
         };
-        Build();
+        BuildWindow();
+        BuildTabs();
         Closed += (_,_) =>
         {
+            closed=true;
+            refreshTabs?.Abort();
             memoryTimer.Stop();
             hud.PreviewMemory(false);
             if (!accepted) hud.Edit(original);
@@ -61,8 +65,9 @@ sealed class Options : Window
     void Live()
     {
         hud.Edit(Settings.Decode(draft.Encode()));
-        status.Text = "当前材质  " + hud.Material + (hud.Conflicts.Length == 0 ? "" : "   快捷键冲突  " + hud.Conflicts);
+        ShowStatus();
     }
+    void ShowStatus()=>status.Text="当前材质  "+hud.Material+(hud.Conflicts.Length==0?"":"   快捷键冲突  "+hud.Conflicts);
     static Button Button(string label, Action action)
     {
         var b = new Button { Content = label, Padding = new(10, 4, 10, 4), Margin = new(0, 3, 6, 3) };
@@ -97,6 +102,7 @@ sealed class Options : Window
     void Choice(Panel p, string title, IEnumerable<string> items, int current, Action<int> apply)
     {
         var box = new ComboBox { ItemsSource = items.ToArray(), SelectedIndex = current, Padding = new(5,3,5,3) };
+        System.Windows.Automation.AutomationProperties.SetName(box,title);
         box.SelectionChanged += (_,_) => { if (box.SelectedIndex >= 0) apply(box.SelectedIndex); };
         Row(p, title, box);
     }
@@ -117,11 +123,8 @@ sealed class Options : Window
         return t;
     }
 
-    void Build()
+    void BuildWindow()
     {
-        int active = Math.Max(0,tabs.SelectedIndex);
-        Content = null; tabs.Items.Clear();
-        (status.Parent as Panel)?.Children.Remove(status);
         var layout = new DockPanel { Margin = new(18, 12, 18, 16) };
         var title = new TextBlock { Text = "自定义性能悬浮窗", FontSize = 23, Margin = new(0,0,0,12), FontWeight = FontWeights.SemiBold };
         DockPanel.SetDock(title,Dock.Top); layout.Children.Add(title);
@@ -130,6 +133,17 @@ sealed class Options : Window
         buttons.Children.Add(Button("取消",Close)); buttons.Children.Add(Button("保存",Save));
         DockPanel.SetDock(buttons,Dock.Right); footer.Children.Add(buttons); footer.Children.Add(status);
         DockPanel.SetDock(footer,Dock.Bottom); layout.Children.Add(footer); layout.Children.Add(tabs);
+        Content=layout;
+    }
+    void RebuildTabs()
+    {
+        if(closed||refreshTabs?.Status==DispatcherOperationStatus.Pending)return;
+        refreshTabs=Dispatcher.InvokeAsync(BuildTabs,DispatcherPriority.Background);
+    }
+    void BuildTabs()
+    {
+        int active=Math.Max(0,tabs.SelectedIndex);
+        tabs.Items.Clear();
         Appearance(Tab("外观"));
         Layout(Tab("布局与模块"));
         Sensors(Tab("传感器"));
@@ -138,9 +152,7 @@ sealed class Options : Window
         Hotkeys(Tab("快捷键"));
         About(Tab("关于"));
         tabs.SelectedIndex = active;
-        if (status.Text.Length == 0) status.Text = "当前材质  " + hud.Material;
-        if (hud.Conflicts.Length > 0) status.Text += "   快捷键冲突  " + hud.Conflicts;
-        Content = layout;
+        ShowStatus();
         UpdateMemoryPreview();
     }
     void Memory(StackPanel p)
@@ -172,13 +184,13 @@ sealed class Options : Window
         Choice(p,"主题预设",Settings.Names,Array.IndexOf(Settings.Names,draft.profile),index =>
         {
             draft.profile = Settings.Names[index]; draft.colors = Settings.Theme(index);
-            Live(); Dispatcher.BeginInvoke(Build);
+            Live(); RebuildTabs();
         });
         string[] materials = ["Acrylic","Mica","MicaAlt","Solid","None"];
         Choice(p,"底板材质",materials,Array.IndexOf(materials,draft.window.material),i => { draft.window.material = materials[i]; Live(); });
-        Slider(p,"底色强度",draft.window.opacity,.5,1,.01,v=>draft.window.opacity=v);
+        Slider(p,"底色不透明度",draft.window.opacity,0,1,.01,v=>draft.window.opacity=v);
         Slider(p,"图表不透明度",draft.layout.chartOpacity,0,1,.01,v=>draft.layout.chartOpacity=v);
-        Hint(p,"实色和穿透模式使用不透明底板。关闭系统透明效果时使用实色。");
+        Hint(p,"底色可以单独调节。原生材质保留系统背景效果。");
         Slider(p,"文字不透明度",draft.typography.textOpacity,.4,1,.01,v=>draft.typography.textOpacity=v);
         Slider(p,"界面缩放",draft.window.scale,.6,2,.05,v=>draft.window.scale=v);
         DockPanel? capsuleSizeRow=null;
@@ -198,7 +210,7 @@ sealed class Options : Window
         actions.Children.Add(Button("导入主题预览",Import));
         actions.Children.Add(Button("导出 .hudtheme",Export));
         actions.Children.Add(Button("预览完整面板",()=>{draft.window.mode=draft.window.mode=="Full"?"Capsule":"Full";Live();}));
-        actions.Children.Add(Button("恢复默认外观",()=>{ApplyTheme(new()); Live(); Dispatcher.BeginInvoke(Build);}));
+        actions.Children.Add(Button("恢复默认外观",()=>{ApplyTheme(new()); Live(); RebuildTabs();}));
         var contrast = new TextBlock { Margin = new(0,8,0,8), TextWrapping=TextWrapping.Wrap };
         void UpdateContrast()
         {
@@ -380,7 +392,7 @@ sealed class Options : Window
     {
         var d=new OpenFileDialog{Filter="PerfHud 主题|*.hudtheme"};
         if(d.ShowDialog(this)!=true)return;
-        try{ApplyTheme(Settings.Decode(File.ReadAllText(d.FileName)));Live();Dispatcher.BeginInvoke(Build);}
+        try{ApplyTheme(Settings.Decode(File.ReadAllText(d.FileName)));Live();RebuildTabs();}
         catch(Exception ex){status.Text=ex.Message;}
     }
     void Export()

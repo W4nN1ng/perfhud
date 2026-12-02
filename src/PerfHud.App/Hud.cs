@@ -21,8 +21,11 @@ sealed partial class Hud:Window{
     public string Material="实色",Conflicts="";public string[] Gpus=>feed.Cards;
     StackPanel body=new();Border shell=new();Chart? chart;ProgressBar? vram;IntPtr hwnd;Point? press;bool dragged,hidden,fullscreen,preview,placing,closing;
     Options? settings;string saved="";NetPoint[]? drawn;NetView? previous;
-    Window? lockedHud;
-    IntPtr lockedHandle;
+    Window? layeredHud;
+    IntPtr layeredHandle;
+    bool useLayered;
+    internal Window ActiveSurface=>useLayered?layeredHud??this:this;
+    IntPtr ActiveHandle=>useLayered&&layeredHandle!=IntPtr.Zero?layeredHandle:hwnd;
     Chart? commitChart;
     bool memoryExpanded;
     MemorySample? paintedMemory;
@@ -45,7 +48,7 @@ sealed partial class Hud:Window{
     }
     public void RefreshPageFiles()=>feed.RefreshPageFiles();
     public void PreviewMemory(bool active)=>feed.MemoryPreview=active;
-    bool VisibleHud=>C.window.clickThrough?lockedHud?.IsVisible==true:IsVisible;
+    bool VisibleHud=>ActiveSurface.IsVisible;
     public Hud(){Title="PerfHud";WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.NoResize;ShowActivated=false;ShowInTaskbar=false;SizeToContent=SizeToContent.WidthAndHeight;WindowStartupLocation=WindowStartupLocation.Manual;
         Directory.CreateDirectory(Settings.Dir);C=new();if(File.Exists(Settings.Config)){try{saved=File.ReadAllText(Settings.Config);C=Settings.Decode(saved);}catch{}}else Save();
         feed=new(C);tray=new(){Icon=System.Drawing.SystemIcons.Application,Text="PerfHud · 桌面性能",Visible=true};
@@ -54,21 +57,27 @@ sealed partial class Hud:Window{
         feed.Alert+=name=>Dispatcher.BeginInvoke(()=>tray.ShowBalloonTip(4000,"PerfHud 温度提醒",name+" 温度已达到设定阈值",Forms.ToolTipIcon.Warning));
         SourceInitialized+=(_,_)=>{hwnd=new WindowInteropHelper(this).Handle;HwndSource.FromHwnd(hwnd).AddHook(Hook);Apply();};
         Loaded+=(_,_)=>{SyncSurface();Place();};
-        Closing+=(_,_)=>{closing=true;timer?.Stop();debounce?.Stop();settings?.Close();lockedHud?.Close();};
-        MouseLeftButtonDown+=(_,e)=>{if(e.ClickCount==2&&Full){press=null;Swap();return;}press=e.GetPosition(this);dragged=false;CaptureMouse();};
-        MouseMove+=(_,e)=>{if(press is {} p && e.LeftButton==MouseButtonState.Pressed && (e.GetPosition(this)-p).Length>5){press=null;dragged=true;ReleaseMouseCapture();try{DragMove();}catch(InvalidOperationException){}StorePosition();}};
-        MouseLeftButtonUp+=(_,_)=>{bool expand=press!=null&&!dragged&&!Full;press=null;ReleaseMouseCapture();if(expand)Swap();};
-        MouseRightButtonUp+=(_,_)=>menu.Show(Forms.Cursor.Position);
+        Closing+=(_,_)=>{closing=true;timer?.Stop();debounce?.Stop();settings?.Close();layeredHud?.Close();};
+        AttachInput(this);
         timer=new(){Interval=TimeSpan.FromMilliseconds(250)};timer.Tick+=(_,_)=>Tick();timer.Start();
         debounce=new(){Interval=TimeSpan.FromMilliseconds(500)};debounce.Tick+=(_,_)=>{debounce.Stop();Reload();};
         watcher=new(Settings.Dir,"config.json"){NotifyFilter=NotifyFilters.FileName|NotifyFilters.LastWrite|NotifyFilters.Size};watcher.Changed+=Changed;watcher.Created+=Changed;watcher.Renamed+=Changed;watcher.EnableRaisingEvents=true;
         SystemEvents.DisplaySettingsChanged+=Displays;
         SystemEvents.PowerModeChanged+=Power;
-        SystemParameters.StaticPropertyChanged+=SystemChanged;
+        SystemEvents.UserPreferenceChanged+=SystemChanged;
     }
-    void SystemChanged(object? sender,System.ComponentModel.PropertyChangedEventArgs e)
+    void AttachInput(Window surface)
     {
-        if(e.PropertyName is nameof(SystemParameters.HighContrast)) Dispatcher.BeginInvoke(Apply);
+        surface.MouseLeftButtonDown+=(_,e)=>{if(e.ClickCount==2&&Full){press=null;Swap();return;}press=e.GetPosition(surface);dragged=false;surface.CaptureMouse();};
+        surface.MouseMove+=(_,e)=>{if(press is {} p && e.LeftButton==MouseButtonState.Pressed && (e.GetPosition(surface)-p).Length>5){press=null;dragged=true;surface.ReleaseMouseCapture();try{surface.DragMove();}catch(InvalidOperationException){}StorePosition();}};
+        surface.MouseLeftButtonUp+=(_,_)=>{bool expand=press!=null&&!dragged&&!Full;press=null;surface.ReleaseMouseCapture();if(expand)Swap();};
+        surface.MouseRightButtonUp+=(_,_)=>tray.ContextMenuStrip?.Show(Forms.Cursor.Position);
+    }
+    void SystemChanged(object? sender,UserPreferenceChangedEventArgs e)
+    {
+        if(e.Category is UserPreferenceCategory.Color or UserPreferenceCategory.VisualStyle or
+            UserPreferenceCategory.Accessibility or UserPreferenceCategory.General)
+            Dispatcher.BeginInvoke(()=>{Apply();Place();});
     }
     void Power(object s,PowerModeChangedEventArgs e){if(e.Mode==PowerModes.Resume){feed.Wake();Dispatcher.BeginInvoke(Place);}}
     void Displays(object? s,EventArgs e)=>Dispatcher.BeginInvoke(Place);
@@ -78,43 +87,54 @@ sealed partial class Hud:Window{
     bool Full=>C.window.mode=="Full";
     public void Edit(Settings c){if(closing)return;C=c;Apply();Place();}
     void Swap(){C.window.mode=Full?"Capsule":"Full";Apply();Place();Save();}
-    void Pin(){C.window.topmost=!C.window.topmost;Topmost=C.window.topmost;if(lockedHud!=null)lockedHud.Topmost=Topmost;Save();}
+    void Pin(){C.window.topmost=!C.window.topmost;Topmost=C.window.topmost;if(layeredHud!=null)layeredHud.Topmost=Topmost;Save();}
     void Lock(){C.window.clickThrough=!C.window.clickThrough;Apply();Place();Save();}
     void Toggle(){hidden=!hidden;fullscreen=false;SyncSurface();Place();}
     public void Recover(){hidden=fullscreen=false;C.window.clickThrough=false;C.window.position=new();Apply();Place();Save();}
     public void OpenSettings(){if(settings!=null){settings.Activate();return;}preview=true;settings=new(this);settings.Closed+=(_,_)=>{settings=null;preview=false;Reload();};settings.Show();settings.Activate();}
     public void ReportHotkeyConflicts(){if(Conflicts.Length>0)tray.ShowBalloonTip(3500,"PerfHud 快捷键冲突",Conflicts+" 可从托盘打开设置重新绑定",Forms.ToolTipIcon.Warning);}
-    void Place(){if(hwnd==IntPtr.Zero||placing||closing)return;placing=true;try{var surface=C.window.clickThrough&&lockedHud!=null?lockedHud:this;IntPtr handle=surface==this?hwnd:lockedHandle;if(handle==IntPtr.Zero)return;
+    void Place(){if(hwnd==IntPtr.Zero||placing||closing)return;placing=true;try{var surface=ActiveSurface;IntPtr handle=ActiveHandle;
         surface.UpdateLayout();var s=Forms.Screen.AllScreens.FirstOrDefault(s=>s.DeviceName==C.window.position.monitor)??Forms.Screen.PrimaryScreen!;var a=s.WorkingArea;double dpi=Native.GetDpiForWindow(handle)/96d;
         int x=Math.Clamp(a.Left+(int)(C.window.position.x*dpi),a.Left,Math.Max(a.Left,a.Right-(int)Math.Ceiling(surface.ActualWidth*dpi)));
         int y=Math.Clamp(a.Top+(int)(C.window.position.y*dpi),a.Top,Math.Max(a.Top,a.Bottom-(int)Math.Ceiling(surface.ActualHeight*dpi)));Native.SetWindowPos(handle,IntPtr.Zero,x,y,0,0,0x15);}finally{placing=false;}}
-    void StorePosition(){var s=Forms.Screen.FromHandle(hwnd);var a=s.WorkingArea;Native.GetWindowRect(hwnd,out var r);double dpi=Native.GetDpiForWindow(hwnd)/96d;int x=r.left,y=r.top;if(C.window.snapToEdges){if(Math.Abs(x-a.Left)<16*dpi)x=a.Left;if(Math.Abs(r.right-a.Right)<16*dpi)x=a.Right-(r.right-r.left);if(Math.Abs(y-a.Top)<16*dpi)y=a.Top;if(Math.Abs(r.bottom-a.Bottom)<16*dpi)y=a.Bottom-(r.bottom-r.top);}
+    void StorePosition(){var handle=ActiveHandle;var s=Forms.Screen.FromHandle(handle);var a=s.WorkingArea;Native.GetWindowRect(handle,out var r);double dpi=Native.GetDpiForWindow(handle)/96d;int x=r.left,y=r.top;if(C.window.snapToEdges){if(Math.Abs(x-a.Left)<16*dpi)x=a.Left;if(Math.Abs(r.right-a.Right)<16*dpi)x=a.Right-(r.right-r.left);if(Math.Abs(y-a.Top)<16*dpi)y=a.Top;if(Math.Abs(r.bottom-a.Bottom)<16*dpi)y=a.Bottom-(r.bottom-r.top);}
         C.window.position=new(){monitor=s.DeviceName,x=(x-a.Left)/dpi,y=(y-a.Top)/dpi};Place();Save();}
-    IntPtr Hook(IntPtr h,int msg,IntPtr w,IntPtr l,ref bool handled){if(msg==0x21){handled=true;return new(3);}if(msg==0x312){handled=true;switch(w.ToInt32()){case 1:Toggle();break;case 2:Pin();break;case 3:Lock();break;case 4:OpenSettings();break;}}return IntPtr.Zero;}
+    IntPtr Hook(IntPtr h,int msg,IntPtr w,IntPtr l,ref bool handled){if(msg==0x21){handled=true;return new(3);}if(h==hwnd&&msg==0x312){handled=true;switch(w.ToInt32()){case 1:Toggle();break;case 2:Pin();break;case 3:Lock();break;case 4:OpenSettings();break;}}return IntPtr.Zero;}
+    void UpdateLayeredStyle()
+    {
+        if(layeredHandle==IntPtr.Zero)return;
+        const int transparent=0x20, noActivateToolWindow=0x08000080;
+        int style=Native.GetWindowLongW(layeredHandle,-20)|noActivateToolWindow;
+        Native.SetWindowLongW(layeredHandle,-20,C.window.clickThrough?style|transparent:style&~transparent);
+    }
     void SyncSurface()
     {
         if(closing||!IsLoaded)return;
-        if(C.window.clickThrough)
+        if(useLayered)
         {
-            if(lockedHud==null)
+            if(layeredHud==null)
             {
-                lockedHud=new Window { Title="PerfHud 锁定", WindowStyle=WindowStyle.None, ResizeMode=ResizeMode.NoResize,
+                layeredHud=new Window { WindowStyle=WindowStyle.None, ResizeMode=ResizeMode.NoResize,
                     AllowsTransparency=true, Background=Brushes.Transparent, ShowInTaskbar=false, ShowActivated=false,
-                    SizeToContent=SizeToContent.WidthAndHeight };
-                lockedHud.SourceInitialized+=(_,_)=>{
-                    lockedHandle=new WindowInteropHelper(lockedHud).Handle;
-                    Native.SetWindowLongW(lockedHandle,-20,Native.GetWindowLongW(lockedHandle,-20)|0x080000A0);
+                    SizeToContent=SizeToContent.WidthAndHeight,WindowStartupLocation=WindowStartupLocation.Manual };
+                AttachInput(layeredHud);
+                layeredHud.SourceInitialized+=(_,_)=>{
+                    layeredHandle=new WindowInteropHelper(layeredHud).Handle;
+                    HwndSource.FromHwnd(layeredHandle).AddHook(Hook);
+                    UpdateLayeredStyle();
                 };
             }
             if(Content!=null)Content=null;
-            lockedHud.Content=shell;
-            lockedHud.Topmost=C.window.topmost;
+            layeredHud.Title=C.window.clickThrough?"PerfHud 锁定":"PerfHud 浮层";
+            layeredHud.Content=shell;
+            layeredHud.Topmost=C.window.topmost;
+            UpdateLayeredStyle();
             if(IsVisible)Hide();
-            if(!hidden&&!fullscreen)lockedHud.Show();else lockedHud.Hide();
+            if(!hidden&&!fullscreen)layeredHud.Show();else layeredHud.Hide();
         }
         else
         {
-            if(lockedHud!=null){lockedHud.Hide();lockedHud.Content=null;}
+            if(layeredHud!=null){layeredHud.Hide();layeredHud.Content=null;}
             if(Content!=shell)Content=shell;
             if(!hidden&&!fullscreen)Show();else Hide();
         }
@@ -124,21 +144,23 @@ sealed partial class Hud:Window{
         int type=C.window.material switch{"Mica"=>2,"Acrylic"=>3,"MicaAlt"=>4,_=>1};if(C.window.clickThrough||SystemParameters.HighContrast||Forms.SystemInformation.TerminalServerSession||!OperatingSystem.IsWindowsVersionAtLeast(10,0,22621)||(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","EnableTransparency",1) as int?)==0)type=1;
         int corner=C.window.cornerRadius>0?2:1;Native.DwmSetWindowAttribute(hwnd,33,ref corner,4);bool native=Native.DwmSetWindowAttribute(hwnd,38,ref type,4)==0&&type>1;
         var margins=new Native.Margins{l=native?-1:0};native=Native.DwmExtendFrameIntoClientArea(hwnd,ref margins)==0&&native;
-        Material=native?C.window.material:"实色";Background=native?Brushes.Transparent:B(C.colors.background);source.CompositionTarget.BackgroundColor=native?Colors.Transparent:ColorOf(C.colors.background);
+        useLayered=!native;
+        Material=native?C.window.material:"实色底色";Background=native?Brushes.Transparent:B(C.colors.background);source.CompositionTarget.BackgroundColor=native?Colors.Transparent:ColorOf(C.colors.background);
         Conflicts="";string[] keys=[C.hotkeys.toggleVisible,C.hotkeys.toggleTopmost,C.hotkeys.toggleClickThrough,C.hotkeys.openSettings];for(int i=0;i<keys.Length;i++){Native.UnregisterHotKey(hwnd,i+1);try{var g=(KeyGesture)new KeyGestureConverter().ConvertFromInvariantString(keys[i])!;uint mods=(uint)g.Modifiers|0x4000u;if(!Native.RegisterHotKey(hwnd,i+1,mods,(uint)KeyInterop.VirtualKeyFromKey(g.Key)))Conflicts+=keys[i]+" ";}catch{Conflicts+=keys[i]+" ";}}
-        Build(native);SyncSurface();Tick();}
+        Build();SyncSurface();Tick();}
     static Color ColorOf(string hex)=>(Color)ColorConverter.ConvertFromString(hex);
     static SolidColorBrush B(string hex,double opacity=1){var b=new SolidColorBrush(ColorOf(hex)){Opacity=Math.Clamp(opacity,0,1)};b.Freeze();return b;}
     TextBlock Text(string text,double size,string color,bool mono=false){return new(){Text=text,FontFamily=new(mono?C.typography.family:"Microsoft YaHei UI"),FontSize=size,Foreground=B(color,C.typography.textOpacity),TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center};}
     TextBlock Field(string id,double size,string color,bool mono=true){var t=Text("—",size,color,mono);labels[id]=t;return t;}
     void Divider(StackPanel p)=>p.Children.Add(new Border{Height=1,Background=B(C.colors.divider),Margin=new Thickness(0,9,0,9)});
-    void Build(bool native){
+    void Build(){
         labels.Clear();chart=null;commitChart=null;vram=null;previous=null;drawn=null;body=new();var c=C.colors;var ordered=C.modules.Where(m=>m.visible).OrderBy(m=>m.order);
         capsuleNet=capsuleCpu=capsuleGpu=capsuleRam=null;
         capsuleVram=null;
         currentText=B(c.text,C.typography.textOpacity);currentDanger=B(c.danger,C.typography.textOpacity);
         double scale=C.WindowScale(Full);
-        shell=new(){Background=B(c.background,native?C.window.opacity:1),CornerRadius=new CornerRadius(C.window.clickThrough?Math.Clamp(C.window.cornerRadius,0,32):0),Padding=new Thickness(Full?16:6,Full?13:3,Full?16:6,Full?13:3),Child=body,LayoutTransform=new ScaleTransform(scale,scale)};if(!IsLoaded&&!C.window.clickThrough)Content=shell;
+        double opacity=SystemParameters.HighContrast?1:C.window.opacity;
+        shell=new(){Background=B(c.background,opacity),CornerRadius=new CornerRadius(useLayered?Math.Clamp(C.window.cornerRadius,0,32):0),Padding=new Thickness(Full?16:6,Full?13:3,Full?16:6,Full?13:3),Child=body,LayoutTransform=new ScaleTransform(scale,scale)};if(!IsLoaded)Content=shell;
         if(!Full){BuildCapsule(ordered);return;}
         body.Width=C.layout.panelWidth;var head=new DockPanel();var button=new Button{Content="设置",FontSize=11,Padding=new Thickness(8,2,8,2),Focusable=false};button.Click+=(_,_)=>OpenSettings();DockPanel.SetDock(button,Dock.Right);head.Children.Add(button);head.Children.Add(Text("PerfHud    /    性能监视",14,c.text));body.Children.Add(head);
         bool hardware=false;
@@ -212,7 +234,7 @@ sealed partial class Hud:Window{
     void Set(string key,string value,string? tip=null){if(labels.TryGetValue(key,out var t)){if(t.Text!=value)t.Text=value;if(tip!=null&&!Equals(t.ToolTip,tip))t.ToolTip=tip;}}
     long check;
     void Tick(){
-        if(hwnd==IntPtr.Zero||closing)return;if(Environment.TickCount64-check>=800){check=Environment.TickCount64;var h=Native.GetForegroundWindow();bool fs=false;if(!hidden&&C.window.hideOnFullscreen&&settings==null&&h!=hwnd&&Native.GetWindowRect(h,out var r)){var s=Forms.Screen.FromHandle(C.window.clickThrough&&lockedHandle!=IntPtr.Zero?lockedHandle:hwnd).Bounds;var cls=new StringBuilder(256);Native.GetClassName(h,cls,256);fs=cls.ToString() is not ("Progman" or "WorkerW" or "Shell_TrayWnd")&&r.left<=s.Left&&r.right>=s.Right&&r.top<=s.Top&&r.bottom>=s.Bottom;}
+        if(hwnd==IntPtr.Zero||closing)return;if(Environment.TickCount64-check>=800){check=Environment.TickCount64;var h=Native.GetForegroundWindow();bool fs=false;if(!hidden&&C.window.hideOnFullscreen&&settings==null&&h!=ActiveHandle&&Native.GetWindowRect(h,out var r)){var s=Forms.Screen.FromHandle(ActiveHandle).Bounds;var cls=new StringBuilder(256);Native.GetClassName(h,cls,256);fs=cls.ToString() is not ("Progman" or "WorkerW" or "Shell_TrayWnd")&&r.left<=s.Left&&r.right>=s.Right&&r.top<=s.Top&&r.bottom>=s.Bottom;}
         if(!hidden&&fs!=fullscreen){fullscreen=fs;SyncSurface();Place();}}
         feed.Visible=VisibleHud;if(!VisibleHud)return;var n=feed.Net;var pc=feed.Pc;var gpu=feed.Gpu;
         if(n!=null&&previous!=n){Set("down",Format.Bytes(n.Current.Down,true),n.Name);Set("up",Format.Bytes(n.Current.Up,true),n.Name);previous=n;if(Full){Set("netname","网络   /   "+n.Name);Set("traffic",$"今日  ↓ {Format.Bytes(n.Today.Down)}   ↑ {Format.Bytes(n.Today.Up)}",$"本次会话  ↓ {Format.Bytes(n.SessionDown)}   ↑ {Format.Bytes(n.SessionUp)}\n会话峰值  ↓ {Format.Bytes(n.PeakDown,true)}   ↑ {Format.Bytes(n.PeakUp,true)}\n今日峰值  ↓ {Format.Bytes(n.Today.PeakDown,true)}   ↑ {Format.Bytes(n.Today.PeakUp,true)}");}}
@@ -244,6 +266,6 @@ sealed partial class Hud:Window{
         Set("ping",feed.Latency);Set("clock",$"{DateTime.Now:HH:mm:ss}    运行 {TimeSpan.FromMilliseconds(Environment.TickCount64):d\\.hh\\:mm}");}
     SolidColorBrush? currentText,currentDanger;
     void Mark(string id,bool alarm){if(labels.TryGetValue(id,out var t)){var b=alarm?currentDanger:currentText;if(b!=null&&t.Foreground!=b)t.Foreground=b;}}
-    public void Stop(){timer.Stop();debounce.Stop();watcher.Dispose();SystemEvents.DisplaySettingsChanged-=Displays;SystemEvents.PowerModeChanged-=Power;SystemParameters.StaticPropertyChanged-=SystemChanged;for(int i=1;i<=4;i++)Native.UnregisterHotKey(hwnd,i);feed.Dispose();tray.Visible=false;tray.Dispose();}
+    public void Stop(){timer.Stop();debounce.Stop();watcher.Dispose();SystemEvents.DisplaySettingsChanged-=Displays;SystemEvents.PowerModeChanged-=Power;SystemEvents.UserPreferenceChanged-=SystemChanged;for(int i=1;i<=4;i++)Native.UnregisterHotKey(hwnd,i);feed.Dispose();tray.Visible=false;tray.Dispose();}
 }
 
