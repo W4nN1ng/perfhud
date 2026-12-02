@@ -1,0 +1,50 @@
+[
+  {
+    "profile": "极简白",
+    "colors": {
+      "background": "#FAFBF9",
+      "text": "#182E30",
+      "subText": "#506666",
+      "cpu": "#235C89",
+      "gpu": "#6B477D",
+      "netDown": "#00695F",
+      "netUp": "#94511D"
+    }
+  },
+  {
+    "profile": "暗夜霓虹",
+    "colors": {
+      "background": "#161725",
+      "text": "#F4F1FF",
+      "subText": "#B0ACC4",
+      "cpu": "#86C7FF",
+      "gpu": "#D0A5FF",
+      "netDown": "#7FDAC7",
+      "netUp": "#FFBC8C"
+    }
+  },
+  {
+    "profile": "赛博青",
+    "colors": {
+      "background": "#093134",
+      "text": "#E6FFFA",
+      "subText": "#A5CCC7",
+      "cpu": "#8CD9FA",
+      "gpu": "#B7ED98",
+      "netDown": "#6BE6CF",
+      "netUp": "#F5CC8B"
+    }
+  },
+  {
+    "profile": "暖玻璃",
+    "colors": {
+      "background": "#382C26",
+      "text": "#FFF4DE",
+      "subText": "#DBBFAE",
+      "cpu": "#A4D6DD",
+      "gpu": "#EFB9D8",
+      "netDown": "#DED592",
+      "netUp": "#FFBA8F"
+    }
+  }
+]
